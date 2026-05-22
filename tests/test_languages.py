@@ -149,6 +149,30 @@ def test_cpp_import_edges_have_import_context():
     assert all(e.get("context") == "import" for e in import_edges)
 
 
+def test_cpp_class_inherits_edge():
+    """Regression for #915: `class Derived : public Base {}` should emit an inherits edge."""
+    r = extract_cpp(FIXTURES / "sample.cpp")
+    node_by_id = {n["id"]: n["label"] for n in r["nodes"]}
+    found = any(
+        "AuthedHttpClient" in node_by_id.get(e["source"], "")
+        and "HttpClient" in node_by_id.get(e["target"], "")
+        for e in r["edges"] if e["relation"] == "inherits"
+    )
+    assert found, "AuthedHttpClient should have inherits edge to HttpClient"
+
+
+def test_cpp_struct_inherits_edge():
+    """Structs use the same `: Base` syntax as classes and must also emit inherits."""
+    r = extract_cpp(FIXTURES / "sample.cpp")
+    node_by_id = {n["id"]: n["label"] for n in r["nodes"]}
+    found = any(
+        "RetryingHttpClient" in node_by_id.get(e["source"], "")
+        and "HttpClient" in node_by_id.get(e["target"], "")
+        for e in r["edges"] if e["relation"] == "inherits"
+    )
+    assert found, "RetryingHttpClient (struct) should have inherits edge to HttpClient"
+
+
 # ── Ruby ─────────────────────────────────────────────────────────────────────
 
 def test_ruby_no_error():
@@ -529,6 +553,26 @@ def test_swift_call_edges_have_call_context():
     call_edges = _edges_with_relation(r, "calls")
     assert call_edges
     assert all(e.get("context") == "call" for e in call_edges)
+
+
+def test_swift_extension_across_files_merges_into_canonical_type():
+    """`extension Foo` in a separate file from `class Foo` must resolve to a
+    single Foo node. tree-sitter-swift parses both as `class_declaration` and
+    node ids carry the file stem, so without a corpus-level merge each file
+    would emit its own Foo."""
+    from graphify.extract import extract
+    paths = sorted((FIXTURES / "swift_cross_file").glob("*.swift"))
+    r = extract(paths, cache_root=Path("/tmp/graphify-test-no-cache"))
+    foo_nodes = [n for n in r["nodes"] if n["label"] == "Foo"]
+    assert len(foo_nodes) == 1, f"Foo should appear once, got {len(foo_nodes)}: {[n['id'] for n in foo_nodes]}"
+    foo_id = foo_nodes[0]["id"]
+    method_targets = {
+        e["target"] for e in r["edges"]
+        if e["relation"] == "method" and e["source"] == foo_id
+    }
+    method_labels = {n["label"] for n in r["nodes"] if n["id"] in method_targets}
+    assert any("one" in l for l in method_labels), f"one() should attach to Foo, got {method_labels}"
+    assert any("two" in l for l in method_labels), f"extension method two() should attach to Foo, got {method_labels}"
 
 
 # ── Elixir ────────────────────────────────────────────────────────────────────
